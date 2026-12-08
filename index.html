@@ -2,10 +2,10 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>Плеер</title>
+<title>БУ-БУ ♪</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1e2327">
-<meta name="description" content="Простой офлайн-плеер для музыки с вашего устройства">
+<meta name="description" content="БУ-БУ ♪: офлайн-плеер">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -79,18 +79,43 @@ footer .don{color:var(--accent)}
 
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw;text-align:center}
 .toast.show{opacity:1}
+
+.app{perspective:1100px}
+header{gap:8px}header h1{flex:1}header select{background:var(--card);color:var(--text);border:2px solid var(--line);border-radius:999px;padding:4px 8px;font:inherit;font-size:13px}
+.main{transform-style:preserve-3d;transition:transform .15s ease-out,box-shadow .2s;position:relative}
+.main::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;background:radial-gradient(360px circle at var(--mx,50%) var(--my,0%),rgba(255,255,255,.22),transparent 60%);transition:opacity .3s}
+.fx .main.tilt::after{opacity:1}
+#viz{display:none;width:100%;height:44px;margin:4px 0}.fx #viz{display:block}
+.fx .main{box-shadow:0 5px 0 var(--shade),0 0 calc(8px + var(--bass,0)*70px) rgba(255,179,71,calc(.15 + var(--bass,0)*.7))}
+.fx .duo{transform-style:preserve-3d}
+.fx .duo img{transform:translate3d(calc(var(--px,0)*-12px),calc(var(--py,0)*-8px),40px);transition:transform .15s}
+.playing.fx .duo img{animation:swing 1.1s ease-in-out infinite alternate}
+.playing.fx .duo img+img{animation-delay:.55s}
+@keyframes swing{from{transform:translateZ(30px) rotateY(-16deg) rotate(-2deg)}to{transform:translateZ(70px) rotateY(16deg) translateY(-10px) rotate(2deg)}}
+.playing.fx .play{transform:scale(calc(1 + var(--bass,0)*.12))}
+.fx .list li:hover{transform:translateX(5px) scale(1.02);background:rgba(255,255,255,.04)}
+.list li{animation:liIn .3s both;transition:transform .2s,background .2s}
+@keyframes liIn{from{opacity:0;transform:translateX(-14px) rotateX(40deg)}}
+.flip{animation:flip .45s}@keyframes flip{from{opacity:0;transform:rotateX(90deg)}}
+.addrow{display:flex;gap:10px}.addrow .add{flex:1;padding:11px 6px}
+.pill.on{box-shadow:0 0 12px var(--accent)}
+.stage{display:none;position:relative;aspect-ratio:16/9;background:#000;border-radius:14px;overflow:hidden;margin-bottom:10px;transform:translateZ(30px)}
+.stage.has{display:block}.stage video{width:100%;height:100%;object-fit:contain;display:block}
+.duo.vid img{max-height:64px}
+@media (prefers-reduced-motion:reduce){.fx .duo img,.list li,.flip{animation:none!important}.main{transform:none!important}}
 </style>
 </head>
 <body>
 <div class="app">
-  <header><h1>Плеер</h1><span class="sub" id="count">0 треков</span></header>
+  <header><h1>БУ-БУ ♪</h1><select id="lang" aria-label="Language"></select><button class="pill" id="fx" title="3D">3D</button><span class="sub" id="count"></span></header>
 
-  <section class="card">
+  <section class="card main">
     <!-- Положите bubu.png и dudu.png рядом с index.html. Если файла нет, картинка скрывается. -->
     <div class="duo" aria-hidden="true">
       <img src="bubu.png" alt="" onerror="this.remove()">
       <img src="dudu.png" alt="" onerror="this.remove()">
     </div>
+    <canvas id="viz"></canvas>
     <div class="title" id="title">Ничего не играет</div>
     <div class="sub" id="sub">Добавьте музыку с устройства</div>
     <div class="seek"><span id="cur">0:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Перемотка"><span id="dur">0:00</span></div>
@@ -101,13 +126,15 @@ footer .don{color:var(--accent)}
     </div>
     <div class="row">
       <button class="pill" id="shuf">Микс</button>
-      <button class="pill" id="rep">Повтор: выкл</button>
-      <label class="vol">Звук <input type="range" id="vol" min="0" max="100" value="80" aria-label="Громкость"></label>
+      <button class="pill" id="rep"></button>
+      <button class="pill" id="spd">1×</button>
+      <label class="vol"><span id="voll"></span> <input type="range" id="vol" min="0" max="100" value="80" aria-label="Громкость"></label>
     </div>
   </section>
 
-  <button class="add" id="add">Добавить музыку</button>
+  <div class="addrow"><button class="add" id="add"></button><button class="add" id="addDir"></button></div>
   <input type="file" id="file" accept="audio/*,.mp3,.flac,.wav,.m4a,.aac,.ogg,.opus" multiple hidden>
+  <input type="file" id="dir" webkitdirectory multiple hidden>
 
   <section class="card listcard">
     <ul class="list" id="list"></ul>
@@ -130,7 +157,7 @@ var FEEDBACK_URL = "1y3yyy@gmail.com";
 
 var $ = function (s) { return document.querySelector(s); };
 var a = $("#a"), list = [], cur = -1, shuffle = false, repeat = 0, seeking = false;
-var RN = ["выкл", "все", "один"];
+
 
 /* ---------- хранилище (IndexedDB): список остаётся после перезапуска ---------- */
 function openDb() {
@@ -154,10 +181,7 @@ function tx(mode, fn) {
 /* ---------- утилиты ---------- */
 function fmt(s) { if (!isFinite(s)) return "0:00"; s = Math.floor(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 function toast(t) { var el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(function () { el.classList.remove("show"); }, 2400); }
-function plural(n) {
-  var m = n % 10, h = n % 100;
-  return n + " " + (m === 1 && h !== 11 ? "трек" : (m >= 2 && m <= 4 && (h < 12 || h > 14) ? "трека" : "треков"));
-}
+function plural(n){return T("items")+": "+n;}
 function isAudio(f) { return f.type.indexOf("audio") === 0 || /\.(mp3|flac|wav|m4a|aac|ogg|opus)$/i.test(f.name); }
 
 /* ---------- список ---------- */
@@ -183,8 +207,8 @@ function render() {
 }
 
 function addFiles(files) {
-  var arr = Array.prototype.filter.call(files, isAudio);
-  if (!arr.length) { toast("Аудиофайлы не найдены"); return; }
+  var arr = Array.prototype.filter.call(files, isAudio).sort(function (x, y) { return (x.webkitRelativePath || x.name).localeCompare(y.webkitRelativePath || y.name, undefined, { numeric: true }); });
+  if (!arr.length) { toast(T("none")); return; }
   var first = list.length;
   arr.reduce(function (p, f) {
     return p.then(function () {
@@ -202,7 +226,7 @@ function removeAt(i) {
   list.splice(i, 1);
   if (i === cur) {
     a.pause(); a.removeAttribute("src"); cur = -1;
-    $("#title").textContent = "Ничего не играет"; $("#sub").textContent = "Добавьте музыку с устройства";
+    $("#title").textContent = T("idle"); $("#sub").textContent = T("hint");
     if (list.length) play(Math.min(i, list.length - 1));
   } else if (i < cur) { cur--; }
   render();
@@ -213,9 +237,9 @@ function play(i) {
   if (i < 0 || i >= list.length) return;
   cur = i; a.src = list[i].url; a.play().catch(function () {});
   $("#title").textContent = list[i].name;
-  $("#sub").textContent = "Трек " + (i + 1) + " из " + list.length;
+  $("#sub").textContent = (i + 1) + " / " + list.length; var tt = $("#title"); tt.classList.remove("flip"); void tt.offsetWidth; tt.classList.add("flip"); if ($("#stage")) $("#stage").classList.add("has");
   render();
-  if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: list[i].name, artist: "Плеер" });
+  if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: list[i].name, artist: "БУ-БУ ♪" });
 }
 
 function step(dir, auto) {
@@ -236,17 +260,64 @@ $("#pp").onclick = function () { if (cur < 0) { if (list.length) play(0); else $
 $("#prev").onclick = function () { if (a.currentTime > 3) a.currentTime = 0; else step(-1); };
 $("#next").onclick = function () { step(1); };
 $("#shuf").onclick = function () { shuffle = !shuffle; this.classList.toggle("on", shuffle); };
-$("#rep").onclick = function () { repeat = (repeat + 1) % 3; this.textContent = "Повтор: " + RN[repeat]; this.classList.toggle("on", repeat > 0); };
+$("#rep").onclick = function () { repeat = (repeat + 1) % 3; this.textContent = T("rep") + ": " + T(["off", "all", "one"][repeat]); this.classList.toggle("on", repeat > 0); };
 $("#vol").oninput = function () { a.volume = this.value / 100; };
 $("#clear").onclick = function () {
-  if (!confirm("Удалить все треки из списка?")) return;
+  if (!confirm(T("clear") + "?")) return;
   list.forEach(function (t) { URL.revokeObjectURL(t.url); });
   tx("readwrite", function (s) { return s.clear(); }).catch(function () {});
   a.pause(); a.removeAttribute("src"); list = []; cur = -1;
-  $("#title").textContent = "Ничего не играет"; $("#sub").textContent = "Добавьте музыку с устройства";
+  $("#title").textContent = T("idle"); $("#sub").textContent = T("hint");
   render();
 };
 a.volume = 0.8;
+
+var I={"uk": {"idle": "Нічого не грає", "hint": "Додайте файли з пристрою", "add": "Додати файли", "folder": "Додати папку", "shuf": "Мікс", "rep": "Повтор", "off": "вимк", "all": "усе", "one": "один", "vol": "Звук", "empty": "Список порожній. Додайте файли або перетягніть сюди.", "clear": "Очистити список", "don": "Підтримати", "fb": "Зворотний зв'язок", "none": "Файли не знайдено", "items": "Файлів"}, "ru": {"idle": "Ничего не играет", "hint": "Добавьте файлы с устройства", "add": "Добавить файлы", "folder": "Добавить папку", "shuf": "Микс", "rep": "Повтор", "off": "выкл", "all": "все", "one": "один", "vol": "Звук", "empty": "Список пуст. Добавьте файлы или перетащите сюда.", "clear": "Очистить список", "don": "Поддержать", "fb": "Обратная связь", "none": "Файлы не найдены", "items": "Файлов"}, "en": {"idle": "Nothing playing", "hint": "Add files from your device", "add": "Add files", "folder": "Add folder", "shuf": "Shuffle", "rep": "Repeat", "off": "off", "all": "all", "one": "one", "vol": "Volume", "empty": "List is empty. Add files or drop them here.", "clear": "Clear list", "don": "Support", "fb": "Feedback", "none": "No files found", "items": "Files"}, "pl": {"idle": "Nic nie gra", "hint": "Dodaj pliki z urządzenia", "add": "Dodaj pliki", "folder": "Dodaj folder", "shuf": "Losowo", "rep": "Powtórz", "off": "wył.", "all": "wszystko", "one": "jeden", "vol": "Głośność", "empty": "Lista jest pusta. Dodaj pliki lub upuść tutaj.", "clear": "Wyczyść listę", "don": "Wesprzyj", "fb": "Kontakt", "none": "Nie znaleziono plików", "items": "Plików"}, "de": {"idle": "Nichts läuft", "hint": "Dateien vom Gerät hinzufügen", "add": "Dateien hinzufügen", "folder": "Ordner hinzufügen", "shuf": "Zufall", "rep": "Wiederholen", "off": "aus", "all": "alle", "one": "eins", "vol": "Lautstärke", "empty": "Liste ist leer. Dateien hinzufügen oder hierher ziehen.", "clear": "Liste leeren", "don": "Unterstützen", "fb": "Feedback", "none": "Keine Dateien gefunden", "items": "Dateien"}, "fr": {"idle": "Rien en lecture", "hint": "Ajoutez des fichiers de l'appareil", "add": "Ajouter des fichiers", "folder": "Ajouter un dossier", "shuf": "Aléatoire", "rep": "Répéter", "off": "non", "all": "tout", "one": "un", "vol": "Volume", "empty": "Liste vide. Ajoutez des fichiers ou déposez-les ici.", "clear": "Vider la liste", "don": "Soutenir", "fb": "Contact", "none": "Aucun fichier trouvé", "items": "Fichiers"}, "es": {"idle": "Nada en reproducción", "hint": "Añade archivos del dispositivo", "add": "Añadir archivos", "folder": "Añadir carpeta", "shuf": "Aleatorio", "rep": "Repetir", "off": "no", "all": "todo", "one": "uno", "vol": "Volumen", "empty": "Lista vacía. Añade archivos o suéltalos aquí.", "clear": "Vaciar lista", "don": "Apoyar", "fb": "Contacto", "none": "No se encontraron archivos", "items": "Archivos"}, "it": {"idle": "Nessuna riproduzione", "hint": "Aggiungi file dal dispositivo", "add": "Aggiungi file", "folder": "Aggiungi cartella", "shuf": "Casuale", "rep": "Ripeti", "off": "no", "all": "tutti", "one": "uno", "vol": "Volume", "empty": "Elenco vuoto. Aggiungi file o trascinali qui.", "clear": "Svuota elenco", "don": "Sostieni", "fb": "Contatti", "none": "Nessun file trovato", "items": "File"}, "pt": {"idle": "Nada a tocar", "hint": "Adicione ficheiros do dispositivo", "add": "Adicionar ficheiros", "folder": "Adicionar pasta", "shuf": "Aleatório", "rep": "Repetir", "off": "não", "all": "tudo", "one": "um", "vol": "Volume", "empty": "Lista vazia. Adicione ficheiros ou largue-os aqui.", "clear": "Limpar lista", "don": "Apoiar", "fb": "Contacto", "none": "Nenhum ficheiro encontrado", "items": "Ficheiros"}, "ro": {"idle": "Nimic în redare", "hint": "Adaugă fișiere de pe dispozitiv", "add": "Adaugă fișiere", "folder": "Adaugă folder", "shuf": "Aleatoriu", "rep": "Repetă", "off": "oprit", "all": "toate", "one": "unul", "vol": "Volum", "empty": "Lista e goală. Adaugă fișiere sau trage-le aici.", "clear": "Golește lista", "don": "Susține", "fb": "Contact", "none": "Niciun fișier găsit", "items": "Fișiere"}, "cs": {"idle": "Nic nehraje", "hint": "Přidejte soubory ze zařízení", "add": "Přidat soubory", "folder": "Přidat složku", "shuf": "Náhodně", "rep": "Opakovat", "off": "vyp", "all": "vše", "one": "jeden", "vol": "Hlasitost", "empty": "Seznam je prázdný. Přidejte soubory nebo je přetáhněte sem.", "clear": "Vymazat seznam", "don": "Podpořit", "fb": "Kontakt", "none": "Soubory nenalezeny", "items": "Souborů"}, "sk": {"idle": "Nič nehrá", "hint": "Pridajte súbory zo zariadenia", "add": "Pridať súbory", "folder": "Pridať priečinok", "shuf": "Náhodne", "rep": "Opakovať", "off": "vyp", "all": "všetko", "one": "jeden", "vol": "Hlasitosť", "empty": "Zoznam je prázdny. Pridajte súbory alebo ich presuňte sem.", "clear": "Vymazať zoznam", "don": "Podporiť", "fb": "Kontakt", "none": "Súbory sa nenašli", "items": "Súborov"}, "bg": {"idle": "Нищо не се възпроизвежда", "hint": "Добавете файлове от устройството", "add": "Добави файлове", "folder": "Добави папка", "shuf": "Разбъркване", "rep": "Повторение", "off": "изкл", "all": "всички", "one": "един", "vol": "Звук", "empty": "Списъкът е празен. Добавете файлове или ги плъзнете тук.", "clear": "Изчисти списъка", "don": "Подкрепи", "fb": "Обратна връзка", "none": "Няма намерени файлове", "items": "Файлове"}, "hr": {"idle": "Ništa ne svira", "hint": "Dodajte datoteke s uređaja", "add": "Dodaj datoteke", "folder": "Dodaj mapu", "shuf": "Nasumično", "rep": "Ponovi", "off": "isk.", "all": "sve", "one": "jedna", "vol": "Glasnoća", "empty": "Popis je prazan. Dodajte datoteke ili ih povucite ovamo.", "clear": "Očisti popis", "don": "Podrži", "fb": "Kontakt", "none": "Datoteke nisu pronađene", "items": "Datoteka"}, "sr": {"idle": "Ништа не свира", "hint": "Додајте датотеке са уређаја", "add": "Додај датотеке", "folder": "Додај фасциклу", "shuf": "Насумично", "rep": "Понови", "off": "искљ.", "all": "све", "one": "једна", "vol": "Јачина", "empty": "Списак је празан. Додајте датотеке или их превуците овамо.", "clear": "Обриши списак", "don": "Подржи", "fb": "Контакт", "none": "Датотеке нису пронађене", "items": "Датотека"}, "hu": {"idle": "Nem szól semmi", "hint": "Fájlok hozzáadása az eszközről", "add": "Fájlok hozzáadása", "folder": "Mappa hozzáadása", "shuf": "Keverés", "rep": "Ismétlés", "off": "ki", "all": "mind", "one": "egy", "vol": "Hangerő", "empty": "A lista üres. Adj hozzá fájlokat vagy húzd ide őket.", "clear": "Lista törlése", "don": "Támogatás", "fb": "Kapcsolat", "none": "Nem található fájl", "items": "Fájlok"}, "nl": {"idle": "Niets aan het afspelen", "hint": "Voeg bestanden van je apparaat toe", "add": "Bestanden toevoegen", "folder": "Map toevoegen", "shuf": "Willekeurig", "rep": "Herhalen", "off": "uit", "all": "alles", "one": "één", "vol": "Volume", "empty": "Lijst is leeg. Voeg bestanden toe of sleep ze hierheen.", "clear": "Lijst wissen", "don": "Steunen", "fb": "Contact", "none": "Geen bestanden gevonden", "items": "Bestanden"}, "sv": {"idle": "Inget spelas", "hint": "Lägg till filer från enheten", "add": "Lägg till filer", "folder": "Lägg till mapp", "shuf": "Blandat", "rep": "Upprepa", "off": "av", "all": "alla", "one": "en", "vol": "Volym", "empty": "Listan är tom. Lägg till filer eller släpp dem här.", "clear": "Rensa listan", "don": "Stöd", "fb": "Kontakt", "none": "Inga filer hittades", "items": "Filer"}, "no": {"idle": "Ingenting spilles", "hint": "Legg til filer fra enheten", "add": "Legg til filer", "folder": "Legg til mappe", "shuf": "Tilfeldig", "rep": "Gjenta", "off": "av", "all": "alle", "one": "én", "vol": "Volum", "empty": "Listen er tom. Legg til filer eller slipp dem her.", "clear": "Tøm listen", "don": "Støtt", "fb": "Kontakt", "none": "Ingen filer funnet", "items": "Filer"}, "da": {"idle": "Intet afspilles", "hint": "Tilføj filer fra enheden", "add": "Tilføj filer", "folder": "Tilføj mappe", "shuf": "Bland", "rep": "Gentag", "off": "fra", "all": "alle", "one": "én", "vol": "Lydstyrke", "empty": "Listen er tom. Tilføj filer eller slip dem her.", "clear": "Ryd listen", "don": "Støt", "fb": "Kontakt", "none": "Ingen filer fundet", "items": "Filer"}, "fi": {"idle": "Ei toistoa", "hint": "Lisää tiedostoja laitteelta", "add": "Lisää tiedostoja", "folder": "Lisää kansio", "shuf": "Sekoita", "rep": "Toisto", "off": "pois", "all": "kaikki", "one": "yksi", "vol": "Äänenvoimakkuus", "empty": "Lista on tyhjä. Lisää tiedostoja tai pudota ne tähän.", "clear": "Tyhjennä lista", "don": "Tue", "fb": "Palaute", "none": "Tiedostoja ei löytynyt", "items": "Tiedostot"}, "el": {"idle": "Δεν παίζει τίποτα", "hint": "Προσθέστε αρχεία από τη συσκευή", "add": "Προσθήκη αρχείων", "folder": "Προσθήκη φακέλου", "shuf": "Τυχαία", "rep": "Επανάληψη", "off": "όχι", "all": "όλα", "one": "ένα", "vol": "Ένταση", "empty": "Η λίστα είναι κενή. Προσθέστε αρχεία ή σύρετέ τα εδώ.", "clear": "Καθαρισμός λίστας", "don": "Στήριξη", "fb": "Επικοινωνία", "none": "Δεν βρέθηκαν αρχεία", "items": "Αρχεία"}, "tr": {"idle": "Hiçbir şey çalmıyor", "hint": "Cihazınızdan dosya ekleyin", "add": "Dosya ekle", "folder": "Klasör ekle", "shuf": "Karışık", "rep": "Tekrar", "off": "kapalı", "all": "tümü", "one": "bir", "vol": "Ses", "empty": "Liste boş. Dosya ekleyin veya buraya sürükleyin.", "clear": "Listeyi temizle", "don": "Destekle", "fb": "Geri bildirim", "none": "Dosya bulunamadı", "items": "Dosya"}, "ja": {"idle": "再生中なし", "hint": "端末からファイルを追加", "add": "ファイルを追加", "folder": "フォルダを追加", "shuf": "シャッフル", "rep": "リピート", "off": "オフ", "all": "全曲", "one": "1曲", "vol": "音量", "empty": "リストは空です。ファイルを追加するかここにドロップ。", "clear": "リストを消去", "don": "応援する", "fb": "フィードバック", "none": "ファイルが見つかりません", "items": "ファイル数"}, "ko": {"idle": "재생 중인 항목 없음", "hint": "기기에서 파일 추가", "add": "파일 추가", "folder": "폴더 추가", "shuf": "셔플", "rep": "반복", "off": "끔", "all": "전체", "one": "한 곡", "vol": "볼륨", "empty": "목록이 비었습니다. 파일을 추가하거나 여기로 끌어놓으세요.", "clear": "목록 지우기", "don": "후원", "fb": "피드백", "none": "파일을 찾을 수 없음", "items": "파일 수"}, "zh": {"idle": "未在播放", "hint": "从设备添加文件", "add": "添加文件", "folder": "添加文件夹", "shuf": "随机", "rep": "重复", "off": "关", "all": "全部", "one": "单曲", "vol": "音量", "empty": "列表为空。添加文件或拖到此处。", "clear": "清空列表", "don": "支持", "fb": "反馈", "none": "未找到文件", "items": "文件数"}}, FLAG={"uk": "🇺🇦", "ru": "🌐", "en": "🇬🇧", "pl": "🇵🇱", "de": "🇩🇪", "fr": "🇫🇷", "es": "🇪🇸", "it": "🇮🇹", "pt": "🇵🇹", "ro": "🇷🇴", "cs": "🇨🇿", "sk": "🇸🇰", "bg": "🇧🇬", "hr": "🇭🇷", "sr": "🇷🇸", "hu": "🇭🇺", "nl": "🇳🇱", "sv": "🇸🇪", "no": "🇳🇴", "da": "🇩🇰", "fi": "🇫🇮", "el": "🇬🇷", "tr": "🇹🇷", "ja": "🇯🇵", "ko": "🇰🇷", "zh": "🇨🇳"}, KIND="audio";
+var L=localStorage.getItem("pl_lang")||(navigator.language||"uk").slice(0,2); if(!I[L]) L="uk";
+function T(k){return I[L][k];}
+var RN=[];
+function applyLang(){
+  document.documentElement.lang=L;
+  $("#add").textContent=T("add"); $("#addDir").textContent=T("folder"); $("#shuf").textContent=T("shuf");
+  $("#rep").textContent=T("rep")+": "+T(["off","all","one"][repeat]); $("#voll").textContent=T("vol");
+  $("#empty").textContent=T("empty"); $("#clear").textContent=T("clear"); $("#don").textContent=T("don"); $("#fb").textContent=T("fb");
+  if(cur<0){$("#title").textContent=T("idle");$("#sub").textContent=T("hint");}
+  $("#count").textContent=T("items")+": "+list.length;
+}
+var ls=$("#lang"); Object.keys(I).forEach(function(c){var o=document.createElement("option");o.value=c;o.textContent=FLAG[c]+" "+c.toUpperCase();ls.appendChild(o);});
+ls.value=L; ls.onchange=function(){L=ls.value;localStorage.setItem("pl_lang",L);applyLang();};
+/* ---------- 3D и эффекты ---------- */
+var fxOn=localStorage.getItem("pl_fx")!=="0", main=$(".main"), reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
+function setFx(v){fxOn=v&&!reduce;document.body.classList.toggle("fx",fxOn);$("#fx").classList.toggle("on",fxOn);localStorage.setItem("pl_fx",v?"1":"0");if(!fxOn){main.style.transform="";main.classList.remove("tilt");document.body.style.setProperty("--bass",0);}else startViz();}
+$("#fx").onclick=function(){setFx(!fxOn);};
+document.addEventListener("pointermove",function(e){if(!fxOn||e.pointerType==="touch")return;var nx=e.clientX/innerWidth-.5,ny=e.clientY/innerHeight-.5;
+  main.style.transform="rotateX("+(-ny*9).toFixed(2)+"deg) rotateY("+(nx*9).toFixed(2)+"deg)";main.classList.add("tilt");
+  main.style.setProperty("--mx",(50+nx*100)+"%");main.style.setProperty("--my",(50+ny*100)+"%");document.body.style.setProperty("--px",nx*2);document.body.style.setProperty("--py",ny*2);});
+document.documentElement.addEventListener("mouseleave",function(){main.style.transform="";main.classList.remove("tilt");});
+var ac,an,fd,vz=$("#viz"),vc=vz.getContext("2d"),running=false;
+function initAudio(){if(ac)return;try{ac=new(window.AudioContext||window.webkitAudioContext)();var s=ac.createMediaElementSource(a);an=ac.createAnalyser();an.fftSize=128;fd=new Uint8Array(an.frequencyBinCount);s.connect(an);an.connect(ac.destination);}catch(e){ac=null;}}
+function startViz(){if(running||!fxOn||!an||a.paused)return;running=true;(function loop(){
+  if(!fxOn||a.paused){running=false;document.body.style.setProperty("--bass",0);vc.clearRect(0,0,vz.width,vz.height);return;}
+  an.getByteFrequencyData(fd);vz.width=vz.clientWidth*2;vz.height=88;vc.clearRect(0,0,vz.width,vz.height);
+  var n=40,w=vz.width/n,b=0;for(var i=0;i<n;i++){var v=fd[Math.floor(i*fd.length/n/1.6)]/255;if(i<4)b+=v/4;
+    vc.fillStyle="hsl("+(30+i*5)+",90%,"+(50+v*20)+"%)";var h=Math.max(3,v*84);vc.fillRect(i*w+2,88-h,w-4,h);}
+  document.body.style.setProperty("--bass",b.toFixed(2));requestAnimationFrame(loop);})();}
+a.addEventListener("play",function(){initAudio();if(ac&&ac.state==="suspended")ac.resume();startViz();});
+/* ---------- скорость, клавиши, папки ---------- */
+var SP=[1,1.25,1.5,2,.75],si=0;
+$("#spd").onclick=function(){si=(si+1)%SP.length;a.playbackRate=a.defaultPlaybackRate=SP[si];this.textContent=SP[si]+"×";this.classList.toggle("on",si>0);};
+document.addEventListener("keydown",function(e){if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)&&e.target.type!=="range")return;var k=e.key;
+  if(k===" "){e.preventDefault();$("#pp").click();}else if(k==="ArrowRight")a.currentTime+=5;else if(k==="ArrowLeft")a.currentTime-=5;
+  else if(k==="ArrowUp"){a.volume=Math.min(1,a.volume+.05);$("#vol").value=a.volume*100;}else if(k==="ArrowDown"){a.volume=Math.max(0,a.volume-.05);$("#vol").value=a.volume*100;}
+  else if(k==="n"||k==="N")step(1);else if(k==="p"||k==="P")step(-1);else if(k==="m"||k==="M")a.muted=!a.muted;else if((k==="f"||k==="F")&&$("#fs"))$("#fs").click();});
+$("#addDir").onclick=function(){$("#dir").click();};
+$("#dir").onchange=function(e){addFiles(e.target.files);e.target.value="";};
+function walk(en,out){return new Promise(function(r){if(en.isFile)en.file(function(f){out.push(f);r();},r);else{var rd=en.createReader(),all=[];(function more(){rd.readEntries(function(es){if(!es.length){Promise.all(all.map(function(x){return walk(x,out);})).then(r);return;}all=all.concat([].slice.call(es));more();},r);})();}});}
+document.addEventListener("drop",function(e){e.preventDefault();var it=e.dataTransfer.items,out=[];
+  if(it&&it.length&&it[0].webkitGetAsEntry){Promise.all([].map.call(it,function(i){var en=i.webkitGetAsEntry();return en?walk(en,out):0;})).then(function(){addFiles(out);});}
+  else if(e.dataTransfer.files.length)addFiles(e.dataTransfer.files);});
+a.addEventListener("error",function(){if(cur>=0)toast("⚠ "+list[cur].name);});
+
 
 a.onplay = function () { document.body.classList.add("playing"); $("#ppi").setAttribute("d", "M6 5h4v14H6zM14 5h4v14h-4z"); $("#pp").setAttribute("aria-label", "Пауза"); };
 a.onpause = function () { document.body.classList.remove("playing"); $("#ppi").setAttribute("d", "M8 5v14l11-7z"); $("#pp").setAttribute("aria-label", "Играть"); };
@@ -266,15 +337,15 @@ if ("mediaSession" in navigator) {
 document.addEventListener("dragover", function (e) { e.preventDefault(); });
 document.addEventListener("drop", function (e) { e.preventDefault(); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
 
-$("#don").onclick = function () { if (DONATE_URL) window.open(DONATE_URL, "_blank", "noopener"); else toast("Впишите ссылку для доната в index.html"); };
-$("#fb").onclick = function () { if (FEEDBACK_URL) window.open(FEEDBACK_URL, "_blank", "noopener"); else toast("Впишите ссылку для связи в index.html"); };
+$("#don").onclick = function () { if (DONATE_URL) window.open(DONATE_URL, "_blank", "noopener"); else toast("DONATE_URL"); };
+$("#fb").onclick = function () { if (FEEDBACK_URL) window.open(/^(https?:|mailto:)/.test(FEEDBACK_URL) ? FEEDBACK_URL : "mailto:" + FEEDBACK_URL, "_blank", "noopener"); else toast("FEEDBACK_URL"); };
 
 /* ---------- запуск ---------- */
 tx("readonly", function (s) { return s.getAll(); }).then(function (rows) {
   (rows || []).forEach(function (r) { list.push({ id: r.id, name: r.name, url: URL.createObjectURL(r.blob) }); });
-  render();
-  if (list.length) { $("#sub").textContent = "Нажмите ▶, чтобы продолжить"; }
-}).catch(function () { render(); });
+  render(); applyLang(); setFx(fxOn);
+  if (list.length) { $("#sub").textContent = "▶"; }
+}).catch(function () { render(); applyLang(); setFx(fxOn); });
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });
