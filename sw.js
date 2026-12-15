@@ -1,9 +1,9 @@
 // Офлайн-кэш оболочки приложения. Меняйте VERSION при каждом обновлении файлов.
-const VERSION = "player-v2";
+const VERSION = "player-v3";
 const SHELL = [
   "./", "index.html", "manifest.webmanifest",
   "icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png",
-  "bubu.png", "dudu.png"
+  "bubu.png", "dudu.png", "karaoke.js"
 ];
 
 self.addEventListener("install", (e) => {
