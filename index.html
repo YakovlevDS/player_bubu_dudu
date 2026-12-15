@@ -351,5 +351,9 @@ if ("serviceWorker" in navigator) {
   window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });
 }
 </script>
+  <script src="karaoke.js"></script>
+<script>
+  Karaoke.attach(document.querySelector('audio'), () => НАЗВА_ПОТОЧНОГО_ТРЕКА);
+</script>
 </body>
 </html>
