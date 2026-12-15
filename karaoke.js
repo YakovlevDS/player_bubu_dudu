@@ -1,6 +1,6 @@
 /*
- * karaoke.js — широкий поиск текстов песен с таймкодами (LRCLIB + fallback источники)
- * и караоке-оверлей с плавной подсветкой и "заливкой" строки.
+ * karaoke.js — поиск текстов песен (LRCLIB + lyrics.ovh) и распознавание музыки
+ * по звуку с микрофона / мелодии (AudD / ACRCloud / Shazam-совместимые API + быстрые ссылки).
  *
  * Подключение (в index.html перед </body>):
  *   <script src="karaoke.js"></script>
@@ -12,8 +12,18 @@
   'use strict';
 
   var LRCLIB = 'https://lrclib.net/api';
-  var LS = 'karaoke:v2:';
+  var LS = 'karaoke:v3:';
   var mem = new Map();
+
+  // Опциональные ключи распознавания звука по мелодии/аудио (если захотите подключить своё API):
+  // Можно задать глобально перед подключением karaoke.js:
+  // window.KARAOKE_AUDIO_CONFIG = { auddToken: '', acrHost: '', acrKey: '', acrSecret: '' };
+  var CFG = Object.assign({
+    auddToken: '',
+    acrHost: '',
+    acrKey: '',
+    acrSecret: ''
+  }, (root && root.KARAOKE_AUDIO_CONFIG) || {});
 
   /* ---------- парсинг и нормализация ---------- */
 
@@ -74,7 +84,6 @@
     if (r && r !== a + ' ' + t && r !== t) set.add(r);
     if (a && t) set.add(t + ' ' + a);
 
-    // Вариант без скобок/спецсимволов
     var simpleT = t.replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s{2,}/g, ' ').trim();
     var simpleA = a.replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s{2,}/g, ' ').trim();
     if (simpleA && simpleT) set.add(simpleA + ' ' + simpleT);
@@ -83,13 +92,13 @@
     return Array.from(set).filter(Boolean).slice(0, 5);
   }
 
-  /* ---------- сеть и источники ---------- */
+  /* ---------- сеть и поиск текстов ---------- */
 
-  async function getJSON(url) {
+  async function getJSON(url, opts) {
     var ctrl = new AbortController();
-    var timer = setTimeout(function () { ctrl.abort(); }, 10000);
+    var timer = setTimeout(function () { ctrl.abort(); }, 11000);
     try {
-      var r = await fetch(url, { signal: ctrl.signal });
+      var r = await fetch(url, Object.assign({ signal: ctrl.signal }, opts || {}));
       if (r.status === 404) return null;
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return await r.json();
@@ -145,7 +154,6 @@
     return best;
   }
 
-  // Источник 1: LRCLIB точный /get + широкий /search по нескольким вариантам запроса
   async function searchLRCLIB(meta, duration) {
     var a = cleanNoise(meta.artist || '');
     var t = cleanNoise(meta.title || '');
@@ -166,7 +174,6 @@
         var list = await getJSON(LRCLIB + '/search?q=' + encodeURIComponent(queries[i]));
         if (Array.isArray(list) && list.length) {
           candidates = candidates.concat(list);
-          // Если уже нашли хороший синхронизированный вариант по точному запросу, можно остановиться
           var top = bestFromList(candidates, meta, duration);
           if (top && top.synced && scoreRecord(list[0], meta, duration) >= 150) {
             return top;
@@ -178,7 +185,6 @@
     return bestFromList(candidates, meta, duration);
   }
 
-  // Источник 2: запасной публичный поиск текста (lyrics.ovh — обычно plain lyrics)
   async function searchLyricsOVH(meta) {
     var a = cleanNoise(meta.artist || '');
     var t = cleanNoise(meta.title || '');
@@ -237,12 +243,98 @@
     return res;
   }
 
+  /* ---------- распознавание по звуку / мелодии с микрофона ---------- */
+
+  function pickMimeType() {
+    if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
+    var list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    for (var i = 0; i < list.length; i++) {
+      if (MediaRecorder.isTypeSupported(list[i])) return list[i];
+    }
+    return '';
+  }
+
+  async function recordMicSnippet(seconds, onProgress) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      throw new Error('Микрофон или MediaRecorder не поддерживается в этом браузере/контексте (нужен HTTPS).');
+    }
+    var stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true }
+    });
+    try {
+      var mime = pickMimeType();
+      var rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      var chunks = [];
+      rec.ondataavailable = function (e) {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+
+      var stopped = new Promise(function (resolve, reject) {
+        rec.onstop = resolve;
+        rec.onerror = function (ev) { reject(ev.error || new Error('Ошибка записи с микрофона')); };
+      });
+
+      rec.start(250);
+      var total = seconds || 7;
+      for (var s = 1; s <= total; s++) {
+        if (onProgress) onProgress(s, total);
+        await new Promise(function (r) { setTimeout(r, 1000); });
+      }
+      if (rec.state !== 'inactive') rec.stop();
+      await stopped;
+
+      var type = rec.mimeType || mime || (chunks[0] && chunks[0].type) || 'audio/webm';
+      return new Blob(chunks, { type: type });
+    } finally {
+      stream.getTracks().forEach(function (tr) { tr.stop(); });
+    }
+  }
+
+  // Распознавание через AudD (если указан auddToken в KARAOKE_AUDIO_CONFIG)
+  async function recognizeViaAudD(blob) {
+    if (!CFG.auddToken) return null;
+    var fd = new FormData();
+    fd.append('api_token', CFG.auddToken);
+    fd.append('file', blob, 'sample.webm');
+    fd.append('return', 'timecode,apple_music,spotify');
+    var data = await getJSON('https://api.audd.io/', { method: 'POST', body: fd });
+    if (data && data.status === 'success' && data.result) {
+      return {
+        artist: data.result.artist || '',
+        title: data.result.title || '',
+        album: data.result.album || '',
+        source: 'AudD'
+      };
+    }
+    return null;
+  }
+
+  // Пользовательский хук для любого API распознавания мелодии / humming / Shazam / ACRCloud:
+  // window.KARAOKE_RECOGNIZE_AUDIO = async (blob) => ({ artist, title })
+  async function recognizeAudioBlob(blob) {
+    if (typeof root.KARAOKE_RECOGNIZE_AUDIO === 'function') {
+      var customRes = await root.KARAOKE_RECOGNIZE_AUDIO(blob);
+      if (customRes && (customRes.artist || customRes.title)) {
+        return {
+          artist: customRes.artist || '',
+          title: customRes.title || '',
+          source: customRes.source || 'Custom API'
+        };
+      }
+    }
+    if (CFG.auddToken) {
+      var auddRes = await recognizeViaAudD(blob);
+      if (auddRes && (auddRes.artist || auddRes.title)) return auddRes;
+    }
+    return null;
+  }
+
   /* ---------- интерфейс ---------- */
 
   var st = {
     audio: null, getTrack: null, built: false,
     lines: [], els: [], active: -1, synced: false,
-    open: false, token: 0, offset: 0, override: null, raf: 0
+    open: false, token: 0, offset: 0, override: null, raf: 0, listening: false
   };
   var ui = {};
 
@@ -250,16 +342,20 @@
     '.kar-btn{position:fixed;right:16px;bottom:16px;z-index:9998;border:0;border-radius:999px;padding:12px 16px;font:600 15px system-ui,sans-serif;background:#ffd54a;color:#1b1b1b;box-shadow:0 4px 14px rgba(0,0,0,.35);cursor:pointer}',
     '.kar{position:fixed;inset:0;z-index:9999;display:none;background:rgba(10,10,20,.94);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:#fff;font-family:system-ui,sans-serif}',
     '.kar.open{display:block}',
-    '.kar-head{position:absolute;top:0;left:0;right:0;height:56px;display:flex;align-items:center;gap:8px;padding:0 12px;z-index:2;background:linear-gradient(rgba(10,10,20,.96),rgba(10,10,20,0))}',
+    '.kar-head{position:absolute;top:0;left:0;right:0;height:56px;display:flex;align-items:center;gap:6px;padding:0 12px;z-index:2;background:linear-gradient(rgba(10,10,20,.96),rgba(10,10,20,0))}',
     '.kar-title{flex:1;min-width:0;font-size:14px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-    '.kar-head button{border:0;border-radius:8px;padding:8px 10px;font:600 13px system-ui,sans-serif;background:rgba(255,255,255,.12);color:#fff;cursor:pointer}',
+    '.kar-head button{border:0;border-radius:8px;padding:8px 9px;font:600 13px system-ui,sans-serif;background:rgba(255,255,255,.12);color:#fff;cursor:pointer}',
     '.kar-head button:hover{background:rgba(255,255,255,.2)}',
+    '.kar-head button.busy{background:#ffd54a;color:#1b1b1b}',
     '.kar-scroll{position:absolute;inset:0;overflow:auto;padding:45vh 20px;-webkit-overflow-scrolling:touch}',
     '.kline{font-size:clamp(20px,5vw,32px);font-weight:700;line-height:1.3;margin:14px auto;max-width:760px;text-align:center;color:rgba(255,255,255,.32);cursor:pointer;transition:transform .3s}',
     '.kline.past{color:rgba(255,255,255,.5)}',
     '.kline.active{transform:scale(1.04);-webkit-text-fill-color:transparent;color:transparent;background:linear-gradient(90deg,#ffd54a var(--p,0%),rgba(255,255,255,.45) var(--p,0%));-webkit-background-clip:text;background-clip:text}',
-    '.kar-msg{position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);text-align:center;padding:0 24px;font-size:16px;line-height:1.5;opacity:.9;max-width:620px;margin:0 auto}',
-    '.kar-msg small{display:block;margin-top:10px;font-size:13px;opacity:.7}',
+    '.kar-msg{position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);text-align:center;padding:0 24px;font-size:16px;line-height:1.55;opacity:.92;max-width:640px;margin:0 auto}',
+    '.kar-msg small{display:block;margin-top:10px;font-size:13px;opacity:.75}',
+    '.kar-links{margin-top:16px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}',
+    '.kar-links a{display:inline-block;padding:8px 12px;border-radius:999px;background:rgba(255,255,255,.14);color:#ffd54a;text-decoration:none;font-size:13px;font-weight:600}',
+    '.kar-links a:hover{background:rgba(255,255,255,.24)}',
     '.kar-plain{white-space:pre-wrap;text-align:center;font-size:18px;line-height:1.6;max-width:760px;margin:0 auto;color:rgba(255,255,255,.88)}'
   ].join('\n');
 
@@ -286,23 +382,28 @@
 
     var minus = el('button', '', '−0.5с');
     var plus = el('button', '', '+0.5с');
+    var listen = el('button', '', '🎧 Звук');
     var retry = el('button', '', '↻');
     var edit = el('button', '', '✎');
     var close_ = el('button', '', '✕');
 
     minus.title = 'Текст раньше (−0.5с)';
     plus.title = 'Текст позже (+0.5с)';
-    retry.title = 'Повторить поиск';
+    listen.title = 'Послушать звук/мелодию с микрофона и найти песню';
+    retry.title = 'Повторить поиск текста';
     edit.title = 'Ввести «Исполнитель - Название» вручную';
     close_.title = 'Закрыть';
 
+    ui.listenBtn = listen;
+
     minus.onclick = function () { st.offset += 0.5; tick(); };
     plus.onclick = function () { st.offset -= 0.5; tick(); };
+    listen.onclick = function () { listenAndFind(); };
     retry.onclick = function () { st.override = null; loadFor(true); };
     edit.onclick = manualSearch;
     close_.onclick = function () { close(); };
 
-    [ui.title, minus, plus, retry, edit, close_].forEach(function (n) { head.appendChild(n); });
+    [ui.title, minus, plus, listen, retry, edit, close_].forEach(function (n) { head.appendChild(n); });
 
     ui.scroll = el('div', 'kar-scroll');
     ui.root.appendChild(ui.scroll);
@@ -317,21 +418,51 @@
     st.lines = []; st.els = []; st.active = -1; st.synced = false;
   }
 
-  function message(text, hint) {
+  function renderSearchLinks(box, queryText) {
+    var q = encodeURIComponent(queryText || '');
+    var wrap = el('div', 'kar-links');
+
+    var shazam = el('a', '', '🎵 Shazam');
+    shazam.href = 'https://www.shazam.com/search/' + q;
+    shazam.target = '_blank';
+    shazam.rel = 'noopener noreferrer';
+
+    var genius = el('a', '', '📖 Genius');
+    genius.href = 'https://genius.com/search?q=' + q;
+    genius.target = '_blank';
+    genius.rel = 'noopener noreferrer';
+
+    var web = el('a', '', '🌐 Поиск в сети');
+    web.href = 'https://www.google.com/search?q=' + encodeURIComponent((queryText || '') + ' текст песни');
+    web.target = '_blank';
+    web.rel = 'noopener noreferrer';
+
+    wrap.appendChild(shazam);
+    wrap.appendChild(genius);
+    wrap.appendChild(web);
+    box.appendChild(wrap);
+  }
+
+  function message(text, hint, linkQuery) {
     clearBody();
     ui.scroll.style.padding = '0';
     var box = el('div', 'kar-msg');
     box.appendChild(document.createTextNode(text));
     if (hint) {
-      var sm = el('small', '', hint);
-      box.appendChild(sm);
+      box.appendChild(el('small', '', hint));
+    }
+    if (linkQuery) {
+      renderSearchLinks(box, linkQuery);
     }
     ui.scroll.appendChild(box);
   }
 
-  function render(res) {
+  function render(res, foundMeta) {
     clearBody();
     st.offset = 0;
+    if (foundMeta && (foundMeta.artist || foundMeta.title)) {
+      ui.title.textContent = (foundMeta.artist ? foundMeta.artist + ' — ' : '') + (foundMeta.title || '');
+    }
     var lines = res.synced ? parseLRC(res.synced) : [];
     if (lines.length) {
       ui.scroll.style.padding = '';
@@ -350,9 +481,12 @@
       ui.scroll.style.padding = '70px 20px 40px';
       ui.scroll.appendChild(el('div', 'kar-plain', res.plain));
     } else {
+      var m = currentMeta();
+      var q = ((m.artist ? m.artist + ' ' : '') + (m.title || m.raw || '')).trim();
       message(
         'Текст для этого трека не найден',
-        'Нажмите ✎ вверху и введите «Исполнитель - Название» (например, «Кино - Группа крови»).'
+        'Нажмите ✎ чтобы ввести название вручную или 🎧 Звук для распознавания по звуку.',
+        q || null
       );
     }
   }
@@ -429,6 +563,63 @@
     return parseName(t);
   }
 
+  async function listenAndFind() {
+    build();
+    if (!st.open) open();
+    if (st.listening) return;
+    st.listening = true;
+    if (ui.listenBtn) ui.listenBtn.classList.add('busy');
+
+    var token = ++st.token;
+    try {
+      message(
+        'Слушаю мелодию / звук с микрофона…',
+        'Поднесите устройство к источнику звука или напойте мелодию (7 сек.)'
+      );
+      var blob = await recordMicSnippet(7, function (sec, total) {
+        if (token !== st.token) return;
+        message(
+          'Слушаю мелодию… ' + sec + '/' + total + ' сек.',
+          'Записываю фрагмент аудио для распознавания'
+        );
+      });
+      if (token !== st.token) return;
+
+      message('Распознаю трек по аудиоотпечатку…', 'Проверяю подключённый сервис распознавания музыки');
+      var rec = await recognizeAudioBlob(blob);
+      if (token !== st.token) return;
+
+      if (rec && (rec.artist || rec.title)) {
+        st.override = {
+          artist: rec.artist || '',
+          title: rec.title || '',
+          raw: ((rec.artist ? rec.artist + ' - ' : '') + (rec.title || '')).trim()
+        };
+        await loadFor(true);
+      } else {
+        var m = currentMeta();
+        var fallbackQ = ((m.artist ? m.artist + ' ' : '') + (m.title || m.raw || '')).trim();
+        message(
+          'Распознавание по звуку в браузере не настроено или не нашло совпадение',
+          'Прямой доступ к закрытым серверам Shazam из браузера без ключа/сервера недоступен. Можно указать токен AudD (KARAOKE_AUDIO_CONFIG.auddToken), свой хук KARAOKE_RECOGNIZE_AUDIO, ввести название вручную (✎) или открыть внешний поиск:',
+          fallbackQ || 'песня мелодия'
+        );
+      }
+    } catch (err) {
+      if (token !== st.token) return;
+      var m2 = currentMeta();
+      var q2 = ((m2.artist ? m2.artist + ' ' : '') + (m2.title || m2.raw || '')).trim();
+      message(
+        'Не удалось записать или распознать звук',
+        err && err.message ? err.message : 'Разрешите доступ к микрофону и проверьте подключение к интернету.',
+        q2 || null
+      );
+    } finally {
+      st.listening = false;
+      if (ui.listenBtn) ui.listenBtn.classList.remove('busy');
+    }
+  }
+
   async function loadFor(forceRefresh) {
     build();
     var token = ++st.token;
@@ -439,7 +630,8 @@
     if (!meta.title && !meta.raw) {
       message(
         'Не удалось определить название трека',
-        'Выберите трек в плеере или нажмите ✎ и введите «Исполнитель - Название».'
+        'Выберите трек в плеере, нажмите 🎧 Звук для прослушивания с микрофона или ✎ для ручного ввода.',
+        null
       );
       return;
     }
@@ -456,13 +648,15 @@
       var res = await fetchLyrics(meta, st.audio && st.audio.duration);
       if (token !== st.token) return;
       if (!res) {
+        var q = ((meta.artist ? meta.artist + ' ' : '') + (meta.title || meta.raw || '')).trim();
         message(
           'Текст не найден',
-          'Имя файла могло быть без исполнителя или с лишними словами. Нажмите ✎ и укажите «Исполнитель - Название».'
+          'Попробуйте 🎧 Звук (послушать с микрофона), ✎ (ввести «Исполнитель - Название») или откройте внешний поиск:',
+          q
         );
         return;
       }
-      render(res);
+      render(res, meta);
     } catch (e) {
       if (token !== st.token) return;
       message(
@@ -500,7 +694,14 @@
     }
   }
 
-  var api = { attach: attach, open: open, close: close, parseLRC: parseLRC, parseName: parseName };
+  var api = {
+    attach: attach,
+    open: open,
+    close: close,
+    listen: listenAndFind,
+    parseLRC: parseLRC,
+    parseName: parseName
+  };
   root.Karaoke = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
