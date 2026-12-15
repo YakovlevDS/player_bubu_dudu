@@ -101,7 +101,14 @@ header{gap:8px}header h1{flex:1}header select{background:var(--card);color:var(-
 .stage{display:none;position:relative;aspect-ratio:16/9;background:#000;border-radius:14px;overflow:hidden;margin-bottom:10px;transform:translateZ(30px)}
 .stage.has{display:block}.stage video{width:100%;height:100%;object-fit:contain;display:block}
 .duo.vid img{max-height:64px}
-@media (prefers-reduced-motion:reduce){.fx .duo img,.list li,.flip{animation:none!important}.main{transform:none!important}}
+.played-wrap{height:5px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin:2px 0 10px;border:1px solid rgba(255,255,255,.05)}
+.played-bar{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,var(--accent),#ffd54a);transition:width .12s linear;box-shadow:0 0 10px rgba(255,179,71,.45)}
+.kar-mini{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 8px;padding:7px 11px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid var(--line);font-size:13px;color:var(--muted);min-height:36px;transform:translateZ(24px);transition:transform .2s ease-out,box-shadow .2s ease-out}
+.kar-mini.active{color:var(--text);border-color:rgba(255,179,71,.55);box-shadow:0 0 14px rgba(255,179,71,.16)}
+.kar-mini span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.kar-mini button{padding:3px 9px;font-size:12px;flex:none}
+.fx .kar-mini{transform:translate3d(calc(var(--px,0)*-6px),calc(var(--py,0)*-4px),calc(28px + var(--bass,0)*18px))}
+@media (prefers-reduced-motion:reduce){.fx .duo img,.fx .kar-mini,.list li,.flip{animation:none!important}.main{transform:none!important}}
 </style>
 </head>
 <body>
@@ -113,10 +120,15 @@ header{gap:8px}header h1{flex:1}header select{background:var(--card);color:var(-
       <img src="bubu.png" alt="" onerror="this.remove()">
       <img src="dudu.png" alt="" onerror="this.remove()">
     </div>
+    <div id="kar-mini" class="kar-mini" aria-live="polite">
+      <span id="kar-mini-text">Текст не синхронизирован</span>
+      <button type="button" class="pill" id="kar-mini-open">🎤</button>
+    </div>
     <canvas id="viz"></canvas>
     <div class="title" id="title">Ничего не играет</div>
     <div class="sub" id="sub">Добавьте музыку с устройства</div>
     <div class="seek"><span id="cur">0:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Перемотка"><span id="dur">0:00</span></div>
+    <div class="played-wrap" aria-hidden="true"><div class="played-bar" id="played-bar"></div></div>
     <div class="ctrl">
       <button class="ic" id="prev" aria-label="Предыдущий трек"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zM20 6v12L9.5 12z"/></svg></button>
       <button class="ic play" id="pp" aria-label="Играть"><svg viewBox="0 0 24 24"><path id="ppi" d="M8 5v14l11-7z"/></svg></button>
@@ -218,7 +230,7 @@ function removeAt(i) {
   URL.revokeObjectURL(t.url);
   list.splice(i, 1);
   if (i === cur) {
-    a.pause(); a.removeAttribute("src"); cur = -1;
+    a.pause(); a.removeAttribute("src"); cur = -1; syncPlayedBar();
     $("#title").textContent = T("idle"); $("#sub").textContent = T("hint");
     if (list.length) play(Math.min(i, list.length - 1));
   } else if (i < cur) { cur--; }
@@ -314,8 +326,14 @@ a.onplay = function () { document.body.classList.add("playing"); $("#ppi").setAt
 a.onpause = function () { document.body.classList.remove("playing"); $("#ppi").setAttribute("d", "M8 5v14l11-7z"); $("#pp").setAttribute("aria-label", "Играть"); };
 a.onended = function () { if (repeat === 2) { a.currentTime = 0; a.play(); } else step(1, true); };
 a.onloadedmetadata = function () { $("#dur").textContent = fmt(a.duration); };
-a.ontimeupdate = function () { $("#cur").textContent = fmt(a.currentTime); if (!seeking && a.duration) $("#seek").value = a.currentTime / a.duration * 1000; };
-$("#seek").oninput = function () { seeking = true; if (a.duration) a.currentTime = this.value / 1000 * a.duration; };
+function syncPlayedBar() {
+  var bar = $("#played-bar");
+  if (!bar) return;
+  var pct = (a.duration && isFinite(a.duration)) ? Math.max(0, Math.min(100, (a.currentTime / a.duration) * 100)) : 0;
+  bar.style.width = pct.toFixed(2) + "%";
+}
+a.ontimeupdate = function () { $("#cur").textContent = fmt(a.currentTime); if (!seeking && a.duration) $("#seek").value = a.currentTime / a.duration * 1000; syncPlayedBar(); };
+$("#seek").oninput = function () { seeking = true; if (a.duration) { a.currentTime = this.value / 1000 * a.duration; syncPlayedBar(); } };
 $("#seek").onchange = function () { seeking = false; };
 
 if ("mediaSession" in navigator) {
@@ -350,6 +368,24 @@ if ("serviceWorker" in navigator) {
   Karaoke.attach(document.getElementById('a'), function () {
     return cur >= 0 && list[cur] ? list[cur].name : '';
   });
+  (function () {
+    var box = document.getElementById('kar-mini');
+    var txt = document.getElementById('kar-mini-text');
+    var btn = document.getElementById('kar-mini-open');
+    if (!box || !txt || !btn || !window.Karaoke) return;
+    btn.onclick = function () { Karaoke.open(); };
+    if (typeof Karaoke.onLineChange === 'function') {
+      Karaoke.onLineChange(function (lineText, info) {
+        if (lineText) {
+          txt.textContent = lineText;
+          box.classList.add('active');
+        } else {
+          txt.textContent = (info && info.synced) ? '♪ ♪ ♪' : 'Текст не синхронизирован';
+          box.classList.remove('active');
+        }
+      });
+    }
+  })();
 </script>
 </body>
 </html>
